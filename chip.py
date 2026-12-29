@@ -10,7 +10,9 @@ This is information, not investment advice.
 
 import argparse
 import csv
+import io
 import json
+import logging
 import os
 import sys
 import time
@@ -23,6 +25,7 @@ START_CASH = 10_000
 FAST, SLOW = 20, 50          # days in the two price averages
 OLD_REPORT_DAYS = 380        # a yearly report older than this should have been replaced
 OLD_DATA_DAYS = 14           # in "today" mode, how far behind the company data may be
+PRICE_GAP_DAYS = 7           # more days than this without a price means some are missing
 STRANGE_JUMP = 0.40          # a one-day move this big is usually a split or a spin-off
 SAMPLE = ["AAPL", "HON", "NFLX", "NVDA", "WMT"]                     # no key needed
 FREE_KEY = SAMPLE + ["AMZN", "GOOGL", "META", "MSFT", "TSLA"]       # the free key covers these
@@ -191,8 +194,8 @@ def ask_tradevo(client, ticker, as_of):
 
 def load_prices(tickers, start, end, folder=None):
     """Daily prices as {ticker: [(day, open, close), ...]}, oldest first."""
-    prices = {}
     if folder:                               # your own files: TICKER.csv with date,open,close
+        prices, said = {}, ""
         for t in tickers:
             path = Path(folder) / f"{t}.csv"
             if not path.exists():
@@ -201,23 +204,74 @@ def load_prices(tickers, start, end, folder=None):
                 prices[t] = sorted((r["date"], float(r["open"]), float(r["close"]))
                                    for r in csv.DictReader(f) if start <= r["date"] <= end)
     else:
-        try:
-            import yfinance
-        except ImportError:
-            stop("I need one more piece. Run: pip install yfinance")
-        table = yfinance.download(tickers, start=start, end=add_days(end, 1), auto_adjust=True,
-                                  group_by="ticker", progress=False)
-        for t in tickers:
-            try:
-                rows = table[t][["Open", "Close"]].dropna()
-            except KeyError:
-                rows = table.iloc[:0]
-            prices[t] = [(day(when), float(o), float(c)) for when, o, c in rows.itertuples()]
-    empty = [t for t in tickers if len(prices[t]) <= SLOW]
-    if empty:
-        stop(f"I couldn't get enough prices for {', '.join(empty)}. Check your internet "
-             "connection and the ticker, then try again in a few minutes.")
+        prices, said = ask_yahoo(tickers, start, end)
+    trust_prices(prices, start, end, said, "my price files" if folder else "Yahoo Finance")
     return prices
+
+
+def ask_yahoo(tickers, start, end):
+    """Download prices with yfinance. Returns them, plus anything yfinance complained about."""
+    try:
+        import yfinance
+    except ImportError:
+        stop("I need one more piece. Run: pip install yfinance")
+    notes = io.StringIO()                    # keep yfinance's own error text off the screen
+    log, catcher = logging.getLogger("yfinance"), logging.StreamHandler(notes)
+    others, log.handlers = log.handlers, [catcher]
+    passes_on, log.propagate = log.propagate, False
+    try:
+        # One company at a time. On a first run yfinance creates a small file to remember
+        # things in, and several downloads at once can lock each other out of it.
+        table = yfinance.download(tickers, start=start, end=add_days(end, 1), auto_adjust=True,
+                                  group_by="ticker", progress=False, threads=False)
+    except Exception as problem:             # whatever went wrong, there are no prices to use
+        table = None
+        notes.write(repr(problem))
+    finally:
+        log.handlers, log.propagate = others, passes_on
+    prices = {}
+    for t in tickers:
+        try:
+            rows = table[t][["Open", "Close"]].dropna()
+            prices[t] = [(day(when), float(o), float(c)) for when, o, c in rows.itertuples()]
+        except (KeyError, TypeError):
+            prices[t] = []
+    return prices, notes.getvalue()
+
+
+def trust_prices(prices, start, end, said, source):
+    """Stop unless every company has a full set of prices. Half a download gives wrong answers."""
+    empty = [t for t in prices if not prices[t]]
+    if empty:
+        if "RateLimit" in said or "Too Many Requests" in said:
+            why = "Yahoo says I asked too often. Wait a few minutes, then run me again."
+        elif "locked" in said:
+            why = "Another program is using the same price files. Close it, then run me again."
+        elif len(empty) == len(prices) > 1 or "resolve" in said or "onnection" in said:
+            why = "I couldn't reach Yahoo. Check your internet connection, then run me again."
+        else:
+            why = "Check the ticker is spelled right, then run me again."
+        stop(f"I got no prices from {source} for {', '.join(empty)}, so I stopped before trading.\n{why}"
+             + (f"\n\nIf it keeps happening, this is the error: {' '.join(said.split())[:150]}" if said else ""))
+
+    everyone = sorted({d for rows in prices.values() for d, _, _ in rows})
+    for t, rows in prices.items():
+        days = [d for d, _, _ in rows]
+        missed = [d for d in everyone if days[0] <= d <= days[-1]]
+        if len(rows) <= SLOW:
+            wrong = f"there are only {len(rows)} days of them, and I need more than {SLOW}"
+        elif min(min(o, c) for _, o, c in rows) <= 0:
+            wrong = "one of them is zero or less"
+        elif days_between(days[-1], end) > PRICE_GAP_DAYS:
+            wrong = f"they stop on {pretty(days[-1])}"
+        elif len(missed) - len(rows) > 3 or any(days_between(a, b) > PRICE_GAP_DAYS for a, b in zip(days, days[1:])):
+            wrong = "there are days missing in the middle"
+        else:
+            if days_between(start, days[0]) > PRICE_GAP_DAYS:
+                say(f"My prices for {name(t)} only start on {pretty(days[0])}, so I can't watch it before then.")
+            continue
+        stop(f"I can't trust the prices from {source} for {t}: {wrong}.\n"
+             "So I stopped before trading. Try again later, or leave that one out with --tickers.")
 
 
 # ------------------------------------------------------------------ Chip himself
@@ -438,7 +492,7 @@ def practice_today(tickers, folder):
     end = last_finished_day()
     rows, loaded = company_rows(tickers, end, 2)
     prices = load_prices(tickers, add_days(end, -160), end, folder)
-    newest = max(d for t in tickers for d, _, _ in prices[t])
+    newest = min(prices[t][-1][0] for t in tickers)      # the last day I have for everyone
     chip = Chip(tickers, prices, rows, live=True, saved=saved)
     if loaded is None:
         say("I'm using the free sample. It isn't kept up to date, so this is only for trying me out.",

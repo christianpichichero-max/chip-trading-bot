@@ -62,7 +62,7 @@ Chip goes back a year and lives through it one day at a time. It takes about two
 This is real output:
 
 ```text
-  Jun 4, 2026  Honeywell (HON)
+  Jun 3, 2026  Honeywell (HON)
   The chart says buy. The 20-day average price is above the 50-day average.
   That's only the price. Let me look at the company.
   Newest yearly report I can use: 2025, filed Feb 17, 2026.
@@ -74,7 +74,11 @@ This is real output:
   So I'm skipping this one.
 ```
 
-**Did he make money? No.** From October 31, 2025 to October 30, 2026, his $10,000 of practice money became $9,438. Buying all five on day one and doing nothing gave $10,393. The checks don't pick winners. They stop the bot from buying a company it knows nothing about. Your numbers can differ a little if your price source does.
+**Did he make money? No.** From October 31, 2025 to October 30, 2026, his $10,000 of practice money became $9,534. Buying all five on day one and doing nothing gave $10,193. The checks don't pick winners. They stop the bot from buying a company it knows nothing about.
+
+**Your numbers won't match these exactly, and that's normal.** They come from a run on December 29, 2026. Yahoo Finance goes back and recalculates its old prices after dividends, splits and spin-offs, so a date can move by a day and the totals by a few hundred dollars. The year he replays also moves when the free sample gets newer reports, and with a key it always ends yesterday.
+
+**If he stops instead:** when Yahoo doesn't answer, or sends only part of the prices, Chip tells you why and doesn't trade. He never fills in a missing price.
 
 ## Practice from today
 
@@ -135,7 +139,7 @@ If a company doesn't report a number, Chip skips the trade instead of guessing.
 - **Sell:** the 20-day average falls back below the 50-day average. The company checks never make him sell.
 - **No peeking:** he only reads reports filed before that day, uses the numbers as first reported, and trades at the next day's opening price.
 - **Old reports:** if the newest yearly report was filed more than 380 days ago, he skips.
-- **Strange prices:** if a price moves more than 40% in a day, he stops trading that stock. It's often a split or a spin-off. Honeywell did both on June 29, 2026.
+- **Strange prices:** if a price moves more than 40% in a day, he stops trading that stock. It's often a split or a spin-off. Honeywell did both on June 29, 2026. Yahoo has since adjusted Honeywell's older prices for that, so you may not see him stop there.
 
 ## What he can't do
 
@@ -149,7 +153,7 @@ Prices come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/
 
 ## Showing Chip in a video?
 
-Go ahead, no need to ask. The replay fits in about two minutes, and the Honeywell skip on June 4 is the part worth pausing on.
+Go ahead, no need to ask. The replay fits in about two minutes, and the Honeywell skip in early June is the part worth pausing on.
 
 ---
 
