@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -162,6 +163,21 @@ class Today(unittest.TestCase):
         return c.buys + c.sells
 
 
+    def test_waits_until_every_company_has_the_day(self):
+        prices = made_up_prices(n=300)
+        with tempfile.TemporaryDirectory() as folder:
+            here = os.getcwd()
+            os.chdir(folder)
+            try:
+                with mock.patch.object(chip, "company_rows", lambda *a: ([], None)), \
+                     mock.patch.object(chip, "last_finished_day", lambda: prices[-1][0]), \
+                     mock.patch.object(chip, "load_prices", lambda *a: {"AAPL": prices, "WMT": prices[:-1]}):
+                    quiet(chip.practice_today, ["AAPL", "WMT"], None)
+                self.assertEqual(json.loads(chip.WALLET.read_text())["last_day"], prices[-2][0])
+            finally:
+                os.chdir(here)
+
+
 class Outside(unittest.TestCase):
     def test_key_answers_become_the_same_rows(self):
         """A stand-in for the API that follows the public docs. It isn't the real one."""
@@ -206,17 +222,66 @@ class Outside(unittest.TestCase):
         self.assertIn("No card", out.getvalue())
         self.assertNotIn("Pro", out.getvalue())
 
-    def test_yahoo_table_shape(self):
+    def ask(self, change=None, end="2026-04-24", said=""):
+        """Two companies through a stand-in for yfinance. Returns (prices or None, what he said)."""
         import pandas as pd
-        days = pd.bdate_range("2026-01-01", periods=80)
+        days = pd.bdate_range("2026-01-01", periods=80)          # Jan 1 to Apr 22
         columns = pd.MultiIndex.from_product([["AAPL", "WMT"], ["Open", "High", "Low", "Close", "Volume"]])
         table = pd.DataFrame(1.5, index=days, columns=columns)
-        table.loc[days[3], ("WMT", "Close")] = float("nan")
-        fake = types.SimpleNamespace(download=lambda *a, **k: table)
-        with mock.patch.dict(sys.modules, {"yfinance": fake}):
-            prices = chip.load_prices(["AAPL", "WMT"], "2026-01-01", "2026-06-01")
+        if change:
+            change(table, days)
+
+        def download(*a, **k):
+            self.assertIs(k["threads"], False)                   # all at once broke first runs
+            if said:
+                logging.getLogger("yfinance").error(said)
+            return table
+
+        out, prices = io.StringIO(), None
+        with mock.patch.dict(sys.modules, {"yfinance": types.SimpleNamespace(download=download)}), \
+             contextlib.redirect_stdout(out):
+            try:
+                prices = chip.load_prices(["AAPL", "WMT"], "2026-01-01", end)
+            except SystemExit:
+                pass
+        return prices, out.getvalue()
+
+    def test_yahoo_table_shape(self):
+        def one_blank(table, days):
+            table.loc[days[3], ("WMT", "Close")] = float("nan")
+        prices, _ = self.ask(one_blank)
         self.assertEqual((len(prices["AAPL"]), len(prices["WMT"])), (80, 79))
         self.assertEqual(prices["AAPL"][0], ("2026-01-01", 1.5, 1.5))
+
+    def test_failed_download_stops_with_a_plain_reason(self):
+        def no_wmt(table, days):
+            table["WMT"] = float("nan")
+        for said, answer in (("YFRateLimitError('Too Many Requests')", "asked too often"),
+                             ("OperationalError('database is locked')", "Another program"),
+                             ("Could not resolve host", "internet connection"),
+                             ("possibly delisted", "spelled right")):
+            prices, text = self.ask(no_wmt, said=said)
+            self.assertIsNone(prices)
+            self.assertIn("no prices from Yahoo Finance for WMT", text)
+            self.assertIn(answer, text)
+
+    def test_half_a_download_never_trades(self):
+        def stops_early(table, days):
+            table.loc[days[60:], "WMT"] = float("nan")
+        def hole(table, days):
+            table.loc[days[20:30], "WMT"] = float("nan")
+        def zero(table, days):
+            table.loc[days[70], ("WMT", "Open")] = 0
+        def few(table, days):
+            table.loc[days[:40], "WMT"] = float("nan")
+        for change, answer in ((stops_early, "they stop on"), (hole, "missing in the middle"),
+                               (zero, "zero or less"), (few, "only 40 days")):
+            prices, text = self.ask(change)
+            self.assertIsNone(prices)
+            self.assertIn(answer, text)
+        prices, text = self.ask(end="2026-06-01")                # both stop weeks too early
+        self.assertIsNone(prices)
+        self.assertIn("they stop on Apr 22, 2026", text)
 
 
 if __name__ == "__main__":
